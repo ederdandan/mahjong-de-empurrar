@@ -208,7 +208,9 @@ input:focus,select:focus{border-color:#facc15;outline:none}
 .online-row button{border:none;border-radius:11px;padding:9px 12px;font-weight:900;font-size:12.5px}
 #btnCreateRoom{flex:1;background:#10b981;color:#022c22}
 #btnJoinRoom{background:#38bdf8;color:#082f49}
-#inputRoomCode{width:118px;text-align:center;text-transform:uppercase;font-weight:800;letter-spacing:.04em}
+#inputRoomCode{width:92px;text-align:center;font-weight:800;letter-spacing:.22em;font-size:16px}
+#btnRetryRoom{width:100%;margin-top:10px;background:#facc15;color:#1c1005;border:none;border-radius:11px;padding:10px;font-weight:900;font-size:12.5px}
+.online-row button:disabled{opacity:.55;cursor:not-allowed}
 #shareRoomBox{display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(0,0,0,.35);border:1px solid rgba(52,211,153,.4);border-radius:12px;padding:8px 11px;margin-top:10px}
 #shareCodeText{font-family:ui-monospace,monospace;font-weight:900;color:#fcd34d;font-size:15px;letter-spacing:.06em}
 #btnCopyLink{background:#facc15;color:#1c1005;border:none;border-radius:8px;padding:6px 10px;font-weight:900;font-size:11.5px}
@@ -382,11 +384,12 @@ input:focus,select:focus{border-color:#facc15;outline:none}
       <div class="online-head"><span>Sala online</span><span id="onlineStatus">Crie uma sala ou entre com um código</span></div>
       <div class="online-row">
         <button id="btnCreateRoom">Criar Sala</button>
-        <input id="inputRoomCode" type="text" placeholder="MJ-ABC123" aria-label="Código da sala" autocomplete="off" spellcheck="false">
+        <input id="inputRoomCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="4829" aria-label="Código da sala, 4 dígitos" autocomplete="off" spellcheck="false">
         <button id="btnJoinRoom">Entrar</button>
       </div>
+      <button id="btnRetryRoom" class="hidden">Tentar criar a sala de novo</button>
       <div id="shareRoomBox" class="hidden">
-        <span id="shareCodeText">MJ-000000</span>
+        <span id="shareCodeText">0000</span>
         <button id="btnCopyLink">Copiar Link</button>
       </div>
     </div>
@@ -395,7 +398,7 @@ input:focus,select:focus{border-color:#facc15;outline:none}
     <button id="btnRestart" class="btn-soft btn-danger hidden">Reiniciar partida do zero</button>
 
     <div class="menu-foot">
-      <span>Mahjong de Empurrar <b id="versionLabel">v1.0.1</b></span>
+      <span>Mahjong de Empurrar <b id="versionLabel">v1.0.2</b></span>
       <button id="btnCheckUpdate" type="button">Buscar atualização</button>
     </div>
   </div>
@@ -429,7 +432,7 @@ input:focus,select:focus{border-color:#facc15;outline:none}
 </script>
 <script>
 "use strict";
-const VERSION = "1.0.1";
+const VERSION = "1.0.2";
 const MOVE_LIMIT = 500;
 const $ = id => document.getElementById(id);
 const store = {
@@ -903,21 +906,29 @@ const net = {
   assignedSuit: null, botAssumed: false, pendingIntent: false, pendingSinceSeq: 0,
   stateSeq: 0, lastStateSeq: -1, seqOut: 0, seen: new Set(), lastHeard: 0,
   heartbeat: null, watchdog: null, joinTimer: null, reconnectTimer: null, joining: false,
+  creating: false, hostReady: false, hostFailed: false, joinGen: 0, helloTimer: null,
   // ID por aba (sessionStorage): abas do mesmo navegador não podem compartilhar,
   // senão as mensagens de uma são descartadas como eco da outra.
   clientId: (() => { try { let id = sessionStorage.getItem("mahjong_empurrar_client_id");
     if (!id) { id = "c" + Math.random().toString(36).slice(2, 10); sessionStorage.setItem("mahjong_empurrar_client_id", id); }
     return id; } catch (e) { return "c" + Math.random().toString(36).slice(2, 10); } })()
 };
-const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-function genCode() { let s = ""; for (let i = 0; i < 6; i++) s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]; return "MJ-" + s; }
+function genCode() { return String(Math.floor(Math.random() * 10000)).padStart(4, "0"); }
 function normalizeCode(raw) {
   if (!raw) return null;
-  let s = String(raw).toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (s.startsWith("MJ")) s = s.slice(2);
-  if (s.length !== 6 || [...s].some(c => !CODE_CHARS.includes(c))) return null;
-  return "MJ-" + s;
+  const s = String(raw).trim();
+  const fromLink = s.match(/[?&#](?:room|sala)=(\d{4})(?!\d)/i);
+  if (fromLink) return fromLink[1];
+  const digits = s.replace(/\D/g, "");
+  if (/^[\d\s.-]+$/.test(s)) return digits.length === 4 ? digits : null;
+  const found = s.match(/(\d{4})(?!\d)/);
+  return found ? found[1] : null;
 }
+const PEER_CONFIG = { iceServers: [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:global.stun.twilio.com:3478" },
+  { urls: "turn:0.peerjs.com:3478", username: "peerjs", credential: "peerjsp" }
+] };
 function setOnlineStatus(t) { $("onlineStatus").textContent = t; }
 function peerIdFor(code) { return "mahjong-empurrar-" + code; }
 function netSend(msg) {
@@ -968,7 +979,8 @@ function scheduleReconnect() {
   net.reconnectTimer = setTimeout(() => { if (net.role === "guest" && !net.connected && net.code) joinRoom(net.code, true); }, 4000);
 }
 function closeNet(keepRole) {
-  stopHeartbeat(); clearTimeout(net.joinTimer); clearTimeout(net.reconnectTimer);
+  net.joinGen++; net.creating = false; net.hostReady = false; net.hostFailed = false;
+  stopHeartbeat(); clearTimeout(net.joinTimer); clearTimeout(net.reconnectTimer); clearInterval(net.helloTimer);
   try { if (net.bc) net.bc.close(); } catch (e) {}
   try { if (net.conn) net.conn.close(); } catch (e) {}
   try { if (net.peer) net.peer.destroy(); } catch (e) {}
@@ -976,38 +988,110 @@ function closeNet(keepRole) {
   if (!keepRole) { net.role = null; net.code = null; net.guestClientId = null; net.botAssumed = false; }
 }
 function openBC(code, onMsg) {
-  if (!("BroadcastChannel" in window)) return null;
-  const bc = new BroadcastChannel("mahjong-empurrar-" + code);
-  bc.onmessage = e => onMsg(e.data, "bc");
-  return bc;
+  if (typeof BroadcastChannel !== "function") return null;
+  try {
+    const bc = new BroadcastChannel("mahjong-empurrar-" + code);
+    bc.onmessage = e => onMsg(e.data, "bc");
+    return bc;
+  } catch (e) { return null; }
 }
 /* Anfitrião */
-function createRoom(retry) {
+function createRoom(retry, codeChanged) {
   retry = retry || 0;
   closeNet(false);
+  const gen = net.joinGen;
   net.role = "host"; net.code = genCode(); state.myRole = "player1"; net.botAssumed = false; state.botAssumed = false;
   net.guestClientId = null; net.guestName = null; net.stateSeq = 0; net.seen.clear();
-  $("shareCodeText").textContent = net.code;
-  $("shareRoomBox").classList.remove("hidden");
-  $("roomBadge").textContent = net.code; $("roomBadge").classList.remove("hidden");
-  setOnlineStatus("Sala criada. Aguardando oponente...");
+  net.creating = true; net.hostReady = false; net.hostFailed = false;
+  $("shareRoomBox").classList.add("hidden");
+  $("btnRetryRoom").classList.add("hidden");
+  $("roomBadge").classList.add("hidden");
+  setOnlineStatus("Criando sala...");
   net.bc = openBC(net.code, handleNetMessage);
-  if (typeof Peer === "undefined") { setOnlineStatus("Sala multi-aba ativa (biblioteca online indisponível)."); refreshMenuButtons(); return; }
-  try {
-    net.peer = new Peer(peerIdFor(net.code));
-    net.peer.on("open", () => { net.peerOnline = true; if (!net.connected) setOnlineStatus("Sala criada. Aguardando oponente..."); });
-    net.peer.on("connection", conn => {
-      if (net.connected) { try { conn.on("open", () => { conn.send({ kind: "reject", reason: "Sala cheia." }); setTimeout(() => conn.close(), 300); }); } catch (e) {} return; }
+  const ready = (multiTabOnly) => {
+    if (gen !== net.joinGen) return;
+    net.creating = false; net.hostReady = true; net.hostFailed = false;
+    $("shareCodeText").textContent = net.code;
+    $("shareRoomBox").classList.remove("hidden");
+    $("roomBadge").textContent = net.code; $("roomBadge").classList.remove("hidden");
+    if (!net.connected) setOnlineStatus(multiTabOnly
+      ? `Sala ${net.code} ativa neste aparelho (multi-aba).`
+      : `Sala ${net.code} pronta. Aguardando oponente...`);
+    showToast(codeChanged ? `O código mudou: agora é ${net.code}. Compartilhe este.`
+                          : `Sala ${net.code} criada! Compartilhe o código.`);
+    refreshMenuButtons();
+  };
+  const failHost = () => {
+    if (gen !== net.joinGen || net.connected) return;
+    net.creating = false; net.hostReady = false; net.hostFailed = true;
+    $("shareRoomBox").classList.add("hidden");
+    $("btnRetryRoom").classList.remove("hidden");
+    setOnlineStatus("Não consegui criar a sala online. Confira a internet e tente de novo.");
+    showToast("Não consegui criar a sala online. Confira a internet e tente de novo.");
+    refreshMenuButtons();
+  };
+  if (typeof Peer === "undefined") { ready(true); refreshMenuButtons(); return; }
+  const register = (attempt) => {
+    if (gen !== net.joinGen) return;
+    let opened = false, settled = false;
+    let peer;
+    try { peer = new Peer(peerIdFor(net.code), { config: PEER_CONFIG }); }
+    catch (e) { failHost(); return; }
+    net.peer = peer;
+    const retryRegister = () => {
+      if (settled || gen !== net.joinGen) return; settled = true;
+      clearTimeout(openTimer);
+      try { peer.destroy(); } catch (e) {}
+      if (attempt < 3) {
+        setOnlineStatus(`Criando sala... tentando registrar de novo (${attempt + 1}/3)`);
+        setTimeout(() => register(attempt + 1), 2000 * attempt);
+      } else failHost();
+    };
+    const openTimer = setTimeout(() => { if (!opened) retryRegister(); }, 15000);
+    peer.on("open", () => {
+      if (gen !== net.joinGen) return;
+      const wasReady = net.hostReady;
+      opened = true; clearTimeout(openTimer); net.peerOnline = true;
+      if (!wasReady) ready(false);
+      else if (!net.connected) setOnlineStatus(`Sala ${net.code} pronta. Aguardando oponente...`);
+      refreshMenuButtons();
+    });
+    peer.on("connection", conn => {
+      if (gen !== net.joinGen) return;
+      if (net.connected && Date.now() - net.lastHeard < 6500) { try { conn.on("open", () => { conn.send({ kind: "reject", reason: "Sala cheia." }); setTimeout(() => conn.close(), 300); }); } catch (e) {} return; }
       net.conn = conn; net.transport = "peer";
+      if (!net.connected) setOnlineStatus("Oponente conectando...");
       conn.on("data", d => handleNetMessage(d, "peer"));
-      conn.on("close", () => { if (net.transport === "peer") onDisconnect(); });
-      conn.on("error", () => { if (net.transport === "peer") onDisconnect(); });
+      conn.on("close", () => { if (net.transport === "peer" && net.conn === conn) onDisconnect(); });
+      conn.on("error", () => { if (net.transport === "peer" && net.conn === conn && net.connected) onDisconnect(); });
     });
-    net.peer.on("error", err => {
-      if (err && err.type === "unavailable-id" && retry < 5) { createRoom(retry + 1); showToast("Código já estava em uso; gerei outro."); }
-      else if (!net.connected) setOnlineStatus("Online entre aparelhos indisponível agora; sala multi-aba neste aparelho ativa.");
+    peer.on("disconnected", () => {
+      if (gen !== net.joinGen) return;
+      net.peerOnline = false;
+      if (!net.connected) setOnlineStatus(`Conexão com o servidor de salas caiu. Reconectando a sala ${net.code}...`);
+      try { peer.reconnect(); } catch (e) {}
+      refreshMenuButtons();
     });
-  } catch (e) { setOnlineStatus("Sala multi-aba ativa neste aparelho."); }
+    peer.on("close", () => { if (gen === net.joinGen) net.peerOnline = false; });
+    peer.on("error", err => {
+      if (gen !== net.joinGen) return;
+      const type = err && err.type;
+      if (!opened && type === "unavailable-id") {
+        if (settled) return; settled = true; clearTimeout(openTimer);
+        try { peer.destroy(); } catch (e) {}
+        if (retry < 8) { setOnlineStatus("Código já estava em uso; gerando outro..."); createRoom(retry + 1, true); }
+        else failHost();
+        return;
+      }
+      if (!opened) { retryRegister(); return; }
+      if (["network", "server-error", "socket-error", "socket-closed", "disconnected"].includes(type)) {
+        net.peerOnline = false;
+        if (!net.connected) setOnlineStatus(`Conexão com o servidor de salas caiu. Reconectando a sala ${net.code}...`);
+        try { peer.reconnect(); } catch (e) {}
+      }
+    });
+  };
+  register(1);
   refreshMenuButtons();
 }
 function acceptGuest(msg, transport) {
@@ -1030,7 +1114,7 @@ function acceptGuest(msg, transport) {
     if (msg.avatar) state.players.player2.avatar = msg.avatar;
   }
   setOnlineStatus(`Oponente conectado: ${net.guestName}`);
-  showToast(wasBot ? `${net.guestName} voltou e reassumiu o lugar do bot!` : `${net.guestName} entrou na sala!`);
+  if (!sameGuest) showToast(wasBot ? `${net.guestName} voltou e reassumiu o lugar do bot!` : `${net.guestName} entrou na sala!`);
   netSend({ kind: "welcome", to: msg.clientId, assignedSuit: net.assignedSuit, suitChanged: changed,
     stateSeq: net.stateSeq, snapshot: state.status === "playing" || state.status === "finished" ? snapshot() : null,
     hostName: $("inputNick").value.trim() || prefs.name });
@@ -1042,50 +1126,97 @@ function joinRoom(code, isReconnect) {
   if (net.joining) return;
   const keepCode = code;
   closeNet(true);
+  const gen = net.joinGen;
   net.role = "guest"; net.code = keepCode; state.myRole = "player2"; net.joining = true; net.seen.clear();
   $("roomBadge").textContent = keepCode; $("roomBadge").classList.remove("hidden");
-  if (!isReconnect) setOnlineStatus("Procurando a sala " + keepCode + "...");
   const hello = () => ({ kind: "hello", clientId: net.clientId, name: $("inputNick").value.trim() || prefs.name,
     suit: $("selectSuit").value, avatar: profile ? profile.avatar : null });
-  let settled = false;
-  const fail = reason => {
-    if (settled) return; settled = true; net.joining = false;
-    if (isReconnect) { setOnlineStatus("Ainda sem conexão. Tentando de novo..."); scheduleReconnect(); return; }
+  const deadline = Date.now() + 45000;
+  let attempt = 0, rejected = false;
+  const alive = () => gen === net.joinGen && !net.connected && !rejected;
+  const failFinal = reason => {
+    if (gen !== net.joinGen) return;
+    net.joining = false; clearInterval(net.helloTimer);
+    if (isReconnect && !rejected) {
+      setOnlineStatus("Ainda sem conexão com a sala " + keepCode + ". Tentando de novo...");
+      scheduleReconnect(); refreshMenuButtons(); return;
+    }
     closeNet(false); $("roomBadge").classList.add("hidden");
     setOnlineStatus(reason);
     showToast(reason);
     $("menuModal").classList.remove("hidden");
+    maybeShowTutorial();
     refreshMenuButtons();
   };
-  net._joinFail = fail; net._joinSettle = () => { settled = true; net.joining = false; clearTimeout(net.joinTimer); };
-  // 1) tenta multi-aba (mesmo navegador); se responder, usa só esse canal
+  net._joinFail = reason => { rejected = true; failFinal(reason || "Sala cheia."); };
+  net._joinSettle = () => { net.joining = false; clearTimeout(net.joinTimer); clearInterval(net.helloTimer); };
+  setOnlineStatus(isReconnect ? "Reconectando na sala " + keepCode + "..." : "Procurando a sala " + keepCode + "...");
+  refreshMenuButtons();
+  const peerAttempt = () => {
+    if (!alive()) return;
+    if (Date.now() > deadline) {
+      failFinal("Não consegui entrar na sala " + keepCode + ". Confira: o código está certo, o anfitrião está com a sala aberta na tela e os dois estão na versão mais nova do jogo.");
+      return;
+    }
+    attempt++;
+    setOnlineStatus((isReconnect ? "Reconectando na sala " : "Procurando a sala ") + keepCode + "... (tentativa " + attempt + ")");
+    refreshMenuButtons();
+    if (typeof Peer === "undefined") { failFinal("A biblioteca online não carregou. Recarregue o jogo e tente de novo."); return; }
+    let peer, done = false;
+    const timers = [];
+    const later = (fn, ms) => { const t = setTimeout(fn, ms); timers.push(t); return t; };
+    const retry = () => {
+      if (done || !alive()) return; done = true;
+      timers.forEach(clearTimeout); clearInterval(net.helloTimer);
+      try { if (net.conn) net.conn.close(); } catch (e) {}
+      try { if (peer) peer.destroy(); } catch (e) {}
+      if (net.peer === peer) net.peer = null;
+      net.conn = null;
+      setTimeout(peerAttempt, Math.min(1500 + attempt * 500, 3500));
+    };
+    try { peer = new Peer({ config: PEER_CONFIG }); }
+    catch (e) { retry(); return; }
+    net.peer = peer; net.transport = "peer";
+    later(retry, 12000); // registrar no broker
+    peer.on("open", () => {
+      if (!alive() || done) return;
+      timers.forEach(clearTimeout);
+      setOnlineStatus("Conectando na sala " + keepCode + "... (tentativa " + attempt + ")");
+      let conn;
+      try { conn = peer.connect(peerIdFor(keepCode), { reliable: true }); }
+      catch (e) { retry(); return; }
+      net.conn = conn;
+      later(retry, 12000); // negociar WebRTC
+      conn.on("open", () => {
+        if (!alive() || done) return;
+        timers.forEach(clearTimeout);
+        setOnlineStatus("Sala " + keepCode + " encontrada, entrando...");
+        netSend(hello());
+        clearInterval(net.helloTimer);
+        net.helloTimer = setInterval(() => { if (alive()) netSend(hello()); }, 1500);
+        later(retry, 9000); // welcome não veio: tenta de novo
+      });
+      conn.on("data", d => handleNetMessage(d, "peer"));
+      conn.on("close", () => { if (net.connected) onDisconnect(); else retry(); });
+      conn.on("error", () => { if (net.connected) onDisconnect(); else retry(); });
+    });
+    peer.on("disconnected", () => { if (net.connected) { try { peer.reconnect(); } catch (e) {} } else retry(); });
+    peer.on("error", () => { if (!net.connected) retry(); });
+  };
+  // 1) multi-aba no mesmo navegador, com hello repetido; se não responder, PeerJS
   net.bc = openBC(keepCode, handleNetMessage);
-  if (net.bc) { net.transport = "bc"; netSend(hello()); }
-  net.joinTimer = setTimeout(() => {
-    if (settled || net.connected) return;
-    // 2) sem resposta local: vai de PeerJS entre aparelhos
-    try { if (net.bc) net.bc.close(); } catch (e) {}
-    net.bc = null; net.transport = null;
-    if (typeof Peer === "undefined") { fail("Não achei a sala " + keepCode + " e a biblioteca online não carregou."); return; }
-    try {
-      net.peer = new Peer();
-      net.peer.on("open", () => {
-        net.conn = net.peer.connect(peerIdFor(keepCode), { reliable: true });
-        net.transport = "peer";
-        net.conn.on("open", () => netSend(hello()));
-        net.conn.on("data", d => handleNetMessage(d, "peer"));
-        net.conn.on("close", () => { if (net.connected) onDisconnect(); });
-        net.conn.on("error", () => { if (net.connected) onDisconnect(); });
-      });
-      net.peer.on("error", err => {
-        if (net.connected) return;
-        fail(err && err.type === "peer-unavailable"
-          ? "Sala " + keepCode + " não encontrada. Confira o código."
-          : "Não consegui conectar na sala " + keepCode + ". Confira o código e a internet.");
-      });
-    } catch (e) { fail("Não consegui conectar na sala " + keepCode + "."); return; }
-    net.joinTimer = setTimeout(() => { if (!settled && !net.connected) fail("Sala " + keepCode + " não respondeu. Confira o código."); }, 9000);
-  }, 850);
+  if (net.bc) {
+    net.transport = "bc"; netSend(hello());
+    clearInterval(net.helloTimer);
+    net.helloTimer = setInterval(() => { if (alive() && net.transport === "bc") netSend(hello()); }, 400);
+    net.joinTimer = setTimeout(() => {
+      if (!alive()) return;
+      clearInterval(net.helloTimer);
+      try { if (net.bc) net.bc.close(); } catch (e) {}
+      net.bc = null; net.transport = null;
+      peerAttempt();
+    }, 1200);
+  } else peerAttempt();
 }
 function guestSendIntent(col, dir) {
   if (!net.connected) { showToast("Sem conexão com o anfitrião."); return; }
@@ -1119,6 +1250,10 @@ function handleNetMessage(msg, transport) {
   if (net.role === "guest") {
     if (msg.kind === "reject") { if (net._joinFail) net._joinFail(msg.reason || "Sala cheia."); return; }
     if (msg.kind === "welcome") {
+      if (net.connected && !msg.snapshot) {
+        if (msg.suitChanged) showToast(`Seu naipe foi ajustado para ${SUIT_META[msg.assignedSuit].label} para não repetir o do anfitrião.`);
+        return;
+      }
       net.transport = transport; net.connected = true; net.lastHeard = Date.now();
       if (net._joinSettle) net._joinSettle();
       if (transport === "bc") { try { if (net.peer) net.peer.destroy(); } catch (e) {} net.peer = null; }
@@ -1129,7 +1264,7 @@ function handleNetMessage(msg, transport) {
         $("menuModal").classList.add("hidden"); $("victoryModal").classList.toggle("hidden", state.status !== "finished");
         if (state.status === "finished") showVictory();
         showToast("Você entrou na partida em andamento. Sua mesa é a de baixo.");
-      } else showToast("Você entrou na sala! Sua mesa será a de baixo.");
+      } else { showToast("Você entrou na sala! Sua mesa será a de baixo."); maybeShowTutorial(); }
       startHeartbeat(); renderAll(); refreshMenuButtons();
       return;
     }
@@ -1168,10 +1303,15 @@ function refreshMenuButtons() {
   $("btnStartGame").textContent = inGame ? "Iniciar nova partida" : "Iniciar Partida";
   const guestOnline = state.mode === "online" && net.role === "guest";
   const hostWaiting = state.mode === "online" && net.role === "host" && !net.connected;
+  $("btnCreateRoom").disabled = net.creating || net.joining;
+  $("btnCreateRoom").textContent = net.creating ? "Criando sala..." : "Criar Sala";
+  $("btnJoinRoom").disabled = net.joining || net.creating;
+  $("btnJoinRoom").textContent = net.joining ? "Entrando..." : "Entrar";
+  $("btnRetryRoom").classList.toggle("hidden", !(net.role === "host" && net.hostFailed));
   const noRoom = state.mode === "online" && !net.role;
   $("btnStartGame").disabled = guestOnline || hostWaiting || noRoom;
-  if (guestOnline) $("btnStartGame").textContent = net.connected ? "Aguardando o anfitrião iniciar" : "Sem conexão com o anfitrião";
-  else if (hostWaiting) $("btnStartGame").textContent = "Aguardando o oponente entrar";
+  if (guestOnline) $("btnStartGame").textContent = net.connected ? "Aguardando o anfitrião iniciar" : net.joining ? "Entrando na sala..." : "Sem conexão com o anfitrião";
+  else if (hostWaiting) $("btnStartGame").textContent = net.creating ? "Criando sala..." : "Aguardando o oponente entrar";
   else if (noRoom) $("btnStartGame").textContent = "Crie ou entre numa sala";
   $("btnRestart").disabled = guestOnline;
 }
@@ -1261,15 +1401,23 @@ function wireUI() {
     $("victoryModal").classList.add("hidden"); startMatch();
   });
   $("btnVictoryMenu").addEventListener("click", () => { $("victoryModal").classList.add("hidden"); refreshMenuButtons(); $("menuModal").classList.remove("hidden"); });
-  $("btnCreateRoom").addEventListener("click", () => { setMode("online"); createRoom(0); showToast("Sala " + net.code + " criada! Compartilhe o código."); });
+  $("btnCreateRoom").addEventListener("click", () => { setMode("online"); createRoom(0, false); });
+  $("btnRetryRoom").addEventListener("click", () => { setMode("online"); createRoom(0, false); });
   $("btnJoinRoom").addEventListener("click", () => {
     const code = normalizeCode($("inputRoomCode").value);
-    if (!code) { showToast("Código inválido. Use o formato MJ-ABC123."); setOnlineStatus("Código inválido. Confira e tente de novo."); return; }
+    if (!code) { showToast("Código inválido. Digite os 4 dígitos da sala."); setOnlineStatus("Código inválido. Digite os 4 dígitos da sala."); return; }
     $("inputRoomCode").value = code; setMode("online"); joinRoom(code, false);
   });
   $("inputRoomCode").addEventListener("keydown", e => { if (e.key === "Enter") $("btnJoinRoom").click(); });
+  $("inputRoomCode").addEventListener("paste", e => {
+    const text = (e.clipboardData || window.clipboardData).getData("text");
+    const code = normalizeCode(text);
+    if (code) { e.preventDefault(); $("inputRoomCode").value = code; }
+  });
+  $("inputRoomCode").addEventListener("input", e => { e.target.value = e.target.value.replace(/\D/g, "").slice(0, 4); });
   $("btnCopyLink").addEventListener("click", async () => {
     if (!net.code) return;
+    if (net.role === "host" && !net.hostReady && !net.connected) { showToast("Aguarde a sala ficar pronta para compartilhar."); return; }
     const isFile = location.protocol === "file:";
     const text = isFile ? net.code : `${location.origin}${location.pathname}?room=${net.code}`;
     let ok = false;
@@ -1372,6 +1520,10 @@ function showUpdateBanner(worker) {
   b.onclick = () => { b.textContent = "Atualizando..."; worker.postMessage({ type: "SKIP_WAITING" }); };
 }
 
+function maybeShowTutorial() {
+  if (!store.get("mahjong_empurrar_tutorial_seen", false)) $("tutorialModal").classList.remove("hidden");
+}
+
 /* ---------- Início ---------- */
 function init() {
   $("inputNick").value = prefs.name;
@@ -1386,14 +1538,19 @@ function init() {
   state.players.player1.suit = $("selectSuit").value;
   state.players.player2.suit = nextSuit(state.players.player1.suit);
   renderAll();
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || !net.peer || !net.peer.disconnected) return;
+    try { net.peer.reconnect(); } catch (e) {}
+  });
   const roomParam = new URLSearchParams(location.search).get("room");
+  let autoJoin = false;
   if (roomParam) {
     setMode("online");
     const code = normalizeCode(roomParam);
-    if (code) { $("inputRoomCode").value = code; setOnlineStatus("Sala " + code + " do link. Toque em Entrar."); }
+    if (code) { $("inputRoomCode").value = code; autoJoin = true; joinRoom(code, false); }
     else setOnlineStatus("O link traz um código inválido. Confira com quem te convidou.");
   }
-  if (!store.get("mahjong_empurrar_tutorial_seen", false)) $("tutorialModal").classList.remove("hidden");
+  if (!autoJoin) maybeShowTutorial();
   refreshMenuButtons();
 }
 init();

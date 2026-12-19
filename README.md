@@ -14,7 +14,7 @@ a peça da mão na coluna destacada e expulsando a peça da ponta oposta.
 - **Contra o Bot** — fácil, normal ou difícil (o nível muda as decisões do bot).
 - **Local** — duas pessoas no mesmo aparelho, frente a frente (o tabuleiro de
   cima fica virado para quem está do outro lado).
-- **Online** — crie uma sala, compartilhe o código ou o link e jogue com um
+- **Online** — crie uma sala, compartilhe o código de 4 dígitos ou o link e jogue com um
   amigo em outro aparelho. Só o anfitrião inicia e pede revanche; se o
   oponente cair, o bot assume o lugar dele e ele reassume ao voltar com o código.
 
@@ -32,4 +32,4 @@ Sem CDN: HTML, CSS e JavaScript próprios em um único `index.html`, com a
 biblioteca [PeerJS](https://peerjs.com) embutida para o modo online.
 Integrado ao Game Center (perfil único via ponte SSO, sem quebrar o acesso direto).
 
-Versão atual: **v1.0.0** — jogue em https://ederdandan.github.io/mahjong-de-empurrar/
+Versão atual: **v1.0.2** — jogue em https://ederdandan.github.io/mahjong-de-empurrar/

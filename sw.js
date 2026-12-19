@@ -1,6 +1,6 @@
 // Mahjong de Empurrar — service worker
 // Cache versionado: a cada versão nova do jogo, suba VERSION aqui e no index.html.
-const VERSION = "1.0.1";
+const VERSION = "1.0.2";
 const CACHE = "mahjong-de-empurrar-v" + VERSION;
 const ASSETS = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
